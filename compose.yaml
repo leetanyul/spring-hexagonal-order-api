@@ -1,0 +1,68 @@
+name: spring-hexagonal-order-api
+services:
+  init:
+    image: alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f
+    network_mode: none
+    volumes:
+      - app_keys:/app-keys
+      - db_keys:/db-keys
+      - ./infra/keys.sh:/keys.sh:ro
+    command: ["sh", "/keys.sh"]
+  postgres:
+    image: postgres:16.14-alpine@sha256:57c72fd2a128e416c7fcc499958864df5301e940bca0a56f58fddf30ffc07777
+    environment:
+      POSTGRES_DB: sandbox_order
+      POSTGRES_PASSWORD_FILE: /run/db-keys/root.password
+    depends_on:
+      init:
+        condition: service_completed_successfully
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - db_keys:/run/db-keys:ro
+      - ./infra/database.sh:/docker-entrypoint-initdb.d/01-role.sh:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres -d sandbox_order"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+  redis:
+    image: redis:7.4-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+  api:
+    build: .
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${API_PORT:-18081}:18081"
+    environment:
+      DB_URL: jdbc:postgresql://postgres:5432/sandbox_order
+      DB_USER: sandbox
+      REDIS_HOST: redis
+      DEMO_ENABLED: "true"
+      MOCK_FAILURES: "${MOCK_FAILURES:-true}"
+      STOCK_MODE: "${STOCK_MODE:-PESSIMISTIC}"
+      DB_POOL_SIZE: "${DB_POOL_SIZE:-20}"
+    volumes:
+      - app_keys:/run/order:ro
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:18081/actuator/health"]
+      start_period: 45s
+      interval: 5s
+      timeout: 4s
+      retries: 12
+    stop_grace_period: 40s
+volumes:
+  app_keys:
+  db_keys:
+  postgres_data:
+  redis_data:

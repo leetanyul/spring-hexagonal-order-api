@@ -1,0 +1,42 @@
+name: verify
+on: [push, pull_request]
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16.14-alpine@sha256:57c72fd2a128e416c7fcc499958864df5301e940bca0a56f58fddf30ffc07777
+        env:
+          POSTGRES_USER: sandbox
+          POSTGRES_DB: sandbox_order_test
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports: ["127.0.0.1:25481:5432"]
+        options: --health-cmd "pg_isready -U sandbox -d sandbox_order_test" --health-interval 3s --health-timeout 3s --health-retries 20
+      redis:
+        image: redis:7.4-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
+        ports: ["127.0.0.1:26381:6379"]
+        options: --health-cmd "redis-cli ping" --health-interval 3s --health-timeout 3s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: maven
+      - run: ./mvnw -B -ntp clean verify
+      - uses: actions/upload-artifact@v4
+        with:
+          name: coverage
+          path: target/site/jacoco
+      - run: docker compose config -q
+      - run: docker compose up -d --build --wait --wait-timeout 180
+      - run: |
+          curl -fsS http://127.0.0.1:18081/actuator/health | grep UP
+          curl -fsS http://127.0.0.1:18081/v3/api-docs > target/openapi.json
+          grep -q bearer target/openapi.json
+      - if: always()
+        run: docker compose down -v
