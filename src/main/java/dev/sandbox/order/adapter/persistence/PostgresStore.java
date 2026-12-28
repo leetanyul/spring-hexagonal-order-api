@@ -171,16 +171,13 @@ public class PostgresStore implements Store {
   }
 
   public List<Order> pending() {
-    return entities
-        .createQuery(
-            "select o from OrderRow o where o.state in (:states) and o.updatedAt < :deadline order by o.updatedAt",
-            OrderRow.class)
-        .setParameter("states", List.of(Order.State.PAYING, Order.State.REFUNDING))
-        .setParameter("deadline", Instant.now().minusSeconds(5))
-        .setMaxResults(100)
-        .getResultList()
-        .stream()
-        .map(OrderRow::domain)
-        .toList();
+    // 부분 인덱스의 상태 조건과 일치하도록 SQL에 상태를 명시한다.
+    List<?> rows =
+        entities
+            .createNativeQuery(
+                "select * from orders where state in ('PAYING','REFUNDING') and updated_at < now() - interval '5 seconds' order by updated_at limit 100",
+                OrderRow.class)
+            .getResultList();
+    return rows.stream().map(OrderRow.class::cast).map(OrderRow::domain).toList();
   }
 }

@@ -464,4 +464,30 @@ class ApiIT {
     call(201, "POST", "/users", null, credentials(email), null);
     call(200, "POST", "/sessions", "expired", credentials(email), null);
   }
+
+  @Test
+  void refundIsReconciledAfterResponseLoss() throws Exception {
+    String product = product(1);
+    var request =
+        new Order.Request(
+            UUID.fromString(product), 1, UUID.randomUUID(), true, Order.Scenario.SUCCESS);
+    var original = checkout.place(actor, request).order();
+    var uncertain =
+        new OrderService(
+            store,
+            (order, attempt) -> {
+              gateway.execute(order, attempt);
+              return Gateway.Outcome.UNKNOWN;
+            });
+    var refund = uncertain.act(actor, original.id(), Order.Action.REFUND);
+    assertThat(refund.state()).isEqualTo(Order.State.REFUNDING);
+    assertThat(stock(product)).isZero();
+    assertThat(entries(original.id().toString())).isEqualTo(2);
+    jdbc.update("update orders set updated_at=now()-interval '1 minute' where id=?", original.id());
+    checkout.recover();
+    checkout.recover();
+    assertThat(checkout.get(actor, original.id()).state()).isEqualTo(Order.State.REFUNDED);
+    assertThat(stock(product)).isOne();
+    assertThat(entries(original.id().toString())).isEqualTo(2);
+  }
 }
