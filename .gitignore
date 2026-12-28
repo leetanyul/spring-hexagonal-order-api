@@ -1,0 +1,15 @@
+target/
+.local/
+.env
+.env.*
+!.env.example
+*.log
+*.iml
+.idea/
+.vscode/
+.settings/
+.project
+.classpath
+docs/interview-guide.md
+*.jfr
+*.hprof
