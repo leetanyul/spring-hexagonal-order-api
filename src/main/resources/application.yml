@@ -1,0 +1,63 @@
+spring:
+  application:
+    name: spring-hexagonal-order-api
+  config:
+    import: "optional:configtree:/run/order/"
+  datasource:
+    url: ${DB_URL:jdbc:postgresql://127.0.0.1:5432/sandbox_order}
+    username: ${DB_USER:sandbox}
+    password: ${DB_PASSWORD:${database.password:}}
+    hikari:
+      maximum-pool-size: ${DB_POOL_SIZE:20}
+      connection-timeout: 5000
+  jpa:
+    open-in-view: false
+    hibernate:
+      ddl-auto: validate
+    properties:
+      hibernate.jdbc.time_zone: UTC
+  data:
+    redis:
+      host: ${REDIS_HOST:127.0.0.1}
+      port: ${REDIS_PORT:6379}
+      password: ${REDIS_PASSWORD:}
+      timeout: 2s
+      connect-timeout: 2s
+      repositories.enabled: false
+  jackson:
+    deserialization:
+      fail-on-unknown-properties: true
+      fail-on-numbers-for-enums: true
+      accept-float-as-int: false
+  lifecycle.timeout-per-shutdown-phase: 30s
+server:
+  port: ${API_PORT:18081}
+  shutdown: graceful
+  tomcat:
+    accept-count: 1500
+    threads.max: 160
+  error:
+    include-message: never
+    include-stacktrace: never
+management:
+  endpoints.web.exposure.include: health
+  endpoint.health.show-details: never
+springdoc:
+  swagger-ui:
+    disable-swagger-default-url: true
+    persist-authorization: false
+    validator-url: ""
+logging:
+  structured.format.console: logstash
+  level:
+    org.hibernate.engine.jdbc.spi.SqlExceptionHelper: OFF
+    org.springframework.web.servlet.mvc.support.DefaultHandlerExceptionResolver: OFF
+    io.lettuce.core.protocol.ConnectionWatchdog: OFF
+orders:
+  jwt-secret: ${JWT_SECRET:${signing.key:}}
+  demo-enabled: ${DEMO_ENABLED:false}
+  demo-password: ${DEMO_PASSWORD:${demo.password:}}
+  mock-failures: ${MOCK_FAILURES:false}
+  stock-mode: ${STOCK_MODE:PESSIMISTIC}
+  redis-prefix: ${REDIS_PREFIX:order:}
+  recovery-delay: ${RECOVERY_DELAY:15000}
