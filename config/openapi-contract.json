@@ -1,0 +1,77 @@
+{
+  "api": {
+    "sha256": "15396098c959d4aed9bc497580fc5cc2a4265fe56bfafb8511765f20ddad7086"
+  },
+  "delete /api/v1/sessions/current": {
+    "sha256": "569aafcca92606f8fa972d475b07541dbd0e2c2c96e445d62887aebb88c0bc99"
+  },
+  "get /api/v1/orders": {
+    "sha256": "3a118accf8285addffc1967528e5449ccffc6c45ff060b28da8e8e54af4c557f"
+  },
+  "get /api/v1/orders/{id}": {
+    "sha256": "cdfbfd3e1116b369715a5bbb85e20c4a60b0444060f531cd713c61ff02773f44"
+  },
+  "get /api/v1/products": {
+    "sha256": "1f1fcae3a6d941f10c715f5bf3ac56651938f3d3b4598b1e48a8078562a1d2a5"
+  },
+  "get /api/v1/products/{id}": {
+    "sha256": "1937cfb2ef0c5be3f5d92f0ab5df9c5b9268ea73baf1b57b74452cceb5095600"
+  },
+  "get /api/v1/recovery-reviews": {
+    "sha256": "ce0b38e44c9b68fda9c5c3716771c74f7b04dfa488727cc039eaf55b962a93e1"
+  },
+  "post /api/v1/orders": {
+    "sha256": "a9911bf0f098a4532c3c2d31949d6b66abc08fe036d1c4faa16f11e3e245e904"
+  },
+  "post /api/v1/orders/{id}/cancellations": {
+    "sha256": "e70d5fa5c99e19fc324a46729efa0021ee21d7a65f1d7e882a1b2962e32117d3"
+  },
+  "post /api/v1/orders/{id}/payments": {
+    "sha256": "ebf6770f07404a85a9e1c8b8976efafbbaa51f2d8e0ce2136ba6ba4988f910a6"
+  },
+  "post /api/v1/orders/{id}/recovery-attempts": {
+    "sha256": "beef251c3c3f51741c8c465e1116da8159f9c7ea42a07056acc7ac2a67d1e8d7"
+  },
+  "post /api/v1/orders/{id}/refunds": {
+    "sha256": "33a90ed578ba60ed1da48aecd960fec3c5abe4bd72cbe8b691e7b26e49371d04"
+  },
+  "post /api/v1/products": {
+    "sha256": "ef503ae8ebaf6a417dda7f689faeaf85ee32da3b09ef2b4dcce1b6b10e096bd0"
+  },
+  "post /api/v1/sessions": {
+    "sha256": "b0198bab78ee3d17d025ac646bc4c1ef2ebf6ce33d64bbaa787486adad6496ae"
+  },
+  "post /api/v1/sessions/refresh": {
+    "sha256": "9fceeb01013f0ee1d7b36c1754f9d6a9d70d8188073d2a5a51d36b70c5e1c41c"
+  },
+  "post /api/v1/users": {
+    "sha256": "08ce1899f2a79f0a1967f96e5cc918f4547280e1b03b86955894f265d1b573fb"
+  },
+  "schema Credentials": {
+    "sha256": "eaa6344d1c72194cf9700f625430290416ed77a2a574f16ead9a6ae5222321c2"
+  },
+  "schema FailureResponse": {
+    "sha256": "d1a099cf9789e95d93b9808f257a8fa0423f1d719130dcf3e67a221ee00c5921"
+  },
+  "schema NewOrder": {
+    "sha256": "d60d8377b1d2af0d030e3db536fba3a81f39cf3e583b1d846304807917c6b8a7"
+  },
+  "schema NewProduct": {
+    "sha256": "867ece1ad1f27082b143e19be9e7f58b8160b69b1247362dac533c1b6f026f90"
+  },
+  "schema Product": {
+    "sha256": "011285a83ba6a52176e892a77ba08d622599042f4f026c0ac248b35085dc4837"
+  },
+  "schema Receipt": {
+    "sha256": "053021043d7de6e2b52787873a2f7bc81ddf0c23499e0b5267f2c21094e92ecb"
+  },
+  "schema Refresh": {
+    "sha256": "4692de3591837195a699204f219bcfda667f0226fd46857630dd118256fdbf4c"
+  },
+  "schema Registered": {
+    "sha256": "5b1b61cb0d70e5dd07b5faab3612ee016295483d5eb607fb2fe4ede984bfc1f8"
+  },
+  "schema Tokens": {
+    "sha256": "d715ebf4a21deee89245337f7f47e4f76b48cbe2081e2347b47da302ebfd2ccc"
+  }
+}

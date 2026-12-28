@@ -27,8 +27,10 @@ spring:
   jackson:
     deserialization:
       fail-on-unknown-properties: true
-      fail-on-numbers-for-enums: true
       accept-float-as-int: false
+    datatype:
+      enum:
+        fail-on-numbers-for-enums: true
   lifecycle.timeout-per-shutdown-phase: 30s
 server:
   port: ${API_PORT:18081}
@@ -43,6 +45,8 @@ management:
   endpoints.web.exposure.include: health
   endpoint.health.show-details: never
 springdoc:
+  override-with-generic-response: false
+  default-produces-media-type: application/json
   swagger-ui:
     disable-swagger-default-url: true
     persist-authorization: false
@@ -50,10 +54,20 @@ springdoc:
 logging:
   structured.format.console: logstash
   level:
+    io.opentelemetry: OFF
     org.hibernate.engine.jdbc.spi.SqlExceptionHelper: OFF
     org.springframework.web.servlet.mvc.support.DefaultHandlerExceptionResolver: OFF
     io.lettuce.core.protocol.ConnectionWatchdog: OFF
 orders:
+  apm:
+    enabled: ${ELASTIC_APM_ENABLED:false}
+    service-name: ${ELASTIC_APM_SERVICE_NAME:${spring.application.name}}
+    service-version: ${ELASTIC_APM_SERVICE_VERSION:1.0.0}
+    environment: ${ELASTIC_APM_ENVIRONMENT:local}
+    server-url: ${ELASTIC_APM_SERVER_URL:}
+    secret-token: ${ELASTIC_APM_SECRET_TOKEN:}
+    api-key: ${ELASTIC_APM_API_KEY:}
+    sample-rate: ${ELASTIC_APM_TRANSACTION_SAMPLE_RATE:1.0}
   jwt-secret: ${JWT_SECRET:${signing.key:}}
   demo-enabled: ${DEMO_ENABLED:false}
   demo-password: ${DEMO_PASSWORD:${demo.password:}}
@@ -61,3 +75,4 @@ orders:
   stock-mode: ${STOCK_MODE:PESSIMISTIC}
   redis-prefix: ${REDIS_PREFIX:order:}
   recovery-delay: ${RECOVERY_DELAY:15000}
+  reservation-ttl: ${RESERVATION_TTL:30m}

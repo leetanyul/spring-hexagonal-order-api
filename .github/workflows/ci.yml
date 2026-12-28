@@ -22,21 +22,47 @@ jobs:
         options: --health-cmd "redis-cli ping" --health-interval 3s --health-timeout 3s --health-retries 20
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
         with:
-          distribution: temurin
-          java-version: '17'
-          cache: maven
-      - run: ./mvnw -B -ntp clean verify
+          fetch-depth: 0
+      - name: Install verified Temurin 25.0.5.1+2
+        run: |
+          archive="$RUNNER_TEMP/temurin.tar.gz"
+          jdk="$RUNNER_TEMP/temurin25"
+          curl -fsSL --retry 3 -o "$archive" 'https://github.com/adoptium/temurin25-binaries/releases/download/jdk-25.0.5.1%2B2/OpenJDK25U-jdk_x64_linux_hotspot_25.0.5.1_2.tar.gz'
+          echo "760f91b22c3efc9bd1b64ff950598231be82928cc807e30691a0e7a2995a62c0  $archive" | sha256sum --check
+          mkdir -p "$jdk"
+          tar -xzf "$archive" --strip-components=1 -C "$jdk"
+          "$jdk/bin/java" -version
+          echo "JAVA_HOME=$jdk" >> "$GITHUB_ENV"
+          echo "$jdk/bin" >> "$GITHUB_PATH"
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ${{ runner.os }}-gradle-${{ hashFiles('*.gradle.kts', 'gradle.properties', 'gradle/**/*.properties') }}
+      - name: Verify Gradle Wrapper
+        run: |
+          echo "621008afc4f5d59357fcf06ffa644dd5aade5e091bdc363742710445f73cdaf8  gradle/wrapper/gradle-wrapper.jar" | sha256sum --check
+          sh gradlew --version
+      - run: sh gradlew --no-daemon clean build
+      - name: Check API contract and JaCoCo coverage
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: python3 infra/quality.py --base "$BASE_SHA"
+      - name: Check secrets and packaged dependencies locally
+        run: bash infra/security.sh
       - uses: actions/upload-artifact@v4
         with:
           name: coverage
-          path: target/site/jacoco
+          path: |
+            build/reports/jacoco/test/jacocoTestReport.xml
+            build/reports/jacoco/test/jacocoTestReport.csv
       - run: docker compose config -q
       - run: docker compose up -d --build --wait --wait-timeout 180
       - run: |
           curl -fsS http://127.0.0.1:18081/actuator/health | grep UP
-          curl -fsS http://127.0.0.1:18081/v3/api-docs > target/openapi.json
-          grep -q bearer target/openapi.json
+          curl -fsS http://127.0.0.1:18081/v3/api-docs > build/compose-openapi.json
+          grep -q bearer build/compose-openapi.json
       - if: always()
         run: docker compose down -v

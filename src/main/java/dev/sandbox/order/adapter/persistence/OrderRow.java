@@ -28,6 +28,10 @@ class OrderRow {
 
   Instant createdAt;
   Instant updatedAt;
+  Instant expiresAt;
+  int recoveryAttempts;
+  Instant nextRecoveryAt;
+  UUID recoveryToken;
 
   protected OrderRow() {}
 
@@ -40,13 +44,34 @@ class OrderRow {
     requestKey = order.requestKey();
     autoPay = order.autoPay();
     scenario = order.scenario();
-    state = order.state();
     createdAt = order.createdAt();
-    updatedAt = createdAt;
+    update(order, createdAt);
+  }
+
+  void update(Order order, Instant now) {
+    state = order.state();
+    updatedAt = now;
+    expiresAt = order.expiresAt();
+    recoveryAttempts = order.recoveryAttempts();
+    nextRecoveryAt = order.nextRecoveryAt();
+    recoveryToken = order.recoveryToken();
   }
 
   Order domain() {
     return new Order(
-        id, userId, productId, quantity, amount, requestKey, autoPay, scenario, state, createdAt);
+        id,
+        userId,
+        productId,
+        quantity,
+        amount,
+        requestKey,
+        autoPay,
+        scenario,
+        state,
+        createdAt,
+        expiresAt,
+        recoveryAttempts,
+        nextRecoveryAt,
+        recoveryToken);
   }
 }

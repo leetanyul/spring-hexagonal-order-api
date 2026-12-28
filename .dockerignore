@@ -1,7 +1,15 @@
 **
-!pom.xml
+!gradlew
+!settings.gradle.kts
+!build.gradle.kts
+!gradle.properties
+!gradle/
+!gradle/**
 !config/
 !config/**
 !src/
 !src/main/
 !src/main/**
+**/application-local.yml
+**/application-local.yaml
+**/application-local.properties

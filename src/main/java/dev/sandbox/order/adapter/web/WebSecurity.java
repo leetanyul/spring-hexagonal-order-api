@@ -1,5 +1,6 @@
 package dev.sandbox.order.adapter.web;
 
+import dev.sandbox.order.adapter.observability.OrderTracing;
 import dev.sandbox.order.application.port.in.Authentication;
 import dev.sandbox.order.domain.Failure;
 import io.swagger.v3.oas.models.Components;
@@ -78,7 +79,10 @@ class WebSecurity {
                         "/api/v1/sessions",
                         "/api/v1/sessions/refresh")
                     .permitAll()
-                    .requestMatchers(HttpMethod.POST, "/api/v1/products")
+                    .requestMatchers(
+                        HttpMethod.POST, "/api/v1/products", "/api/v1/orders/*/recovery-attempts")
+                    .hasRole("ADMIN")
+                    .requestMatchers(HttpMethod.GET, "/api/v1/recovery-reviews")
                     .hasRole("ADMIN")
                     .requestMatchers("/api/v1/**")
                     .authenticated()
@@ -121,6 +125,7 @@ class WebSecurity {
           errors.write(response, error.code());
           return;
         } catch (DataAccessException unavailable) {
+          OrderTracing.error(unavailable);
           errors.write(response, Failure.Code.UNAVAILABLE);
           return;
         }

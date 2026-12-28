@@ -1,5 +1,7 @@
 # 실행 설정과 문제 해결
 
+선택 기능인 [Elastic APM 연결과 추적 확인](apm.md)은 업무 API와 별도로 설정한다.
+
 ## 환경 분리
 
 Compose 기본 프로젝트는 `spring-hexagonal-order-api`다. 네트워크와 볼륨은 프로젝트 단위로 분리한다. 개발 DB 이름은 `sandbox_order`, Redis 기본 접두사는 `order:`다. PostgreSQL과 Redis 포트는 개발 Compose에서 호스트에 공개하지 않는다. 테스트용 스택은 [검증 절차](testing.md)를 참조한다.
@@ -7,8 +9,8 @@ Compose 기본 프로젝트는 `spring-hexagonal-order-api`다. 네트워크와 
 공용 데이터와 분리된 별도 인프라에 연결할 때는 [환경변수 예시](../.env.example)를 참고해 셸 또는 비밀 관리 도구로 값을 주입하고 JAR를 실행한다. JAR는 `.env`를 자동으로 읽지 않는다. 데모 시드와 장애 주입은 독립 실행 시 기본으로 꺼진다.
 
 ```sh
-./mvnw -B -ntp package -DskipTests
-java -jar target/orders.jar
+sh gradlew bootJar
+java -jar build/libs/orders.jar
 ```
 
 `DB_URL`에는 PostgreSQL JDBC URL을, `DB_USER`와 `DB_PASSWORD`에는 해당 전용 DB 계정을 넣는다. Flyway가 시작할 때 테이블과 인덱스를 만들 수 있어야 한다. `REDIS_HOST`, `REDIS_PORT`, `REDIS_PASSWORD`, `REDIS_PREFIX`를 별도로 지정한다. `JWT_SECRET`에는 최소 32바이트의 충분히 무작위인 비밀을 주입한다. 네트워크 노출이 필요 없으면 `SERVER_ADDRESS=127.0.0.1`로 설정한다. 개발 전용 시드가 필요하면 새 전용 DB에서 `DEMO_ENABLED=true`와 12~128자 `DEMO_PASSWORD`를 제공한다.
@@ -25,3 +27,12 @@ java -jar target/orders.jar
 | k6 연결 실패 | 호스트의 파일 디스크립터와 소켓 한도, 프록시, CPU, VU별 사전 연결 성공 여부를 확인한다. 주문 수만으로 성공을 판정하지 않는다. |
 
 이미 실행 중인 전용 환경을 종료할 때 `docker compose down`을 사용한다. 데모 데이터를 처음부터 다시 만들려면 기존 스택을 보존한 채 다른 Compose 프로젝트명과 다른 API_PORT를 지정할 수 있다.
+
+## 수동 확인과 재처리
+
+1. 관리자 세션으로 `GET /api/v1/recovery-reviews?page=0`을 조회한다. `PAYMENT_REVIEW`는 승인, `REFUND_REVIEW`는 환불 결과가 다섯 번의 복구 후에도 불명인 상태다.
+2. 요청의 `X-Trace-Id`, 주문 상세, 모의 원장 `payments`에서 해당 주문의 작업 종류와 금액, 결과를 읽기 전용으로 대조한다. 승인과 환불은 각각 `CHARGE`, `REFUND` 한 행이어야 한다. 원장이 없으면 재처리로 실제 모의 작업이 최초 실행될 수 있다. 금액이나 작업이 일치하지 않으면 재등록을 보류한다.
+3. 장애 해소와 원장 대조 후 관리자가 `POST /api/v1/orders/{id}/recovery-attempts`를 한 번 호출한다. 202 응답 후 다음 복구 주기에 기존 주문과 작업 키로 확인한다. 기존 원장 결과가 있으면 그것을 사용한다. 새 주문 생성, 수동 재고 가산, DB 상태 직접 수정은 하지 않는다.
+4. `GET /api/v1/orders/{id}`로 결과를 확인한다. 확정된 환불 거절은 `REFUND_DECLINED`로 종결하며 재등록 대상이 아니다. 재처리 후에도 미확정이면 다시 수동 확인 목록에 들어간다. 처리 중 목록이 줄어들므로 첫 페이지부터 다시 조회한다.
+
+기존 V1에서 V2 적용 전 구버전 인스턴스를 모두 중지한다. 새 상태를 읽을 수 없는 구버전과의 혼합 실행은 지원하지 않는다. 기존 예약은 마이그레이션 시각부터 30분의 유예를 받고 기존 승인·환불 진행 건은 복구 대상이 된다. V2는 테이블 갱신과 인덱스 생성을 포함하므로 운영 전 별도 복제 환경에서 잠금 시간과 백업·복원 절차를 확인한다.

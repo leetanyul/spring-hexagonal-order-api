@@ -23,5 +23,9 @@ public interface Checkout {
 
   Order act(Identity actor, UUID id, Order.Action action);
 
+  List<Order> reviews(Identity actor, int page);
+
+  Order requeue(Identity actor, UUID id);
+
   void recover();
 }

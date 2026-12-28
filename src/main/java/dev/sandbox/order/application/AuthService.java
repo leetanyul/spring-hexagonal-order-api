@@ -30,6 +30,7 @@ public final class AuthService implements Authentication {
     String normalized = email.toLowerCase(Locale.ROOT);
     sessions.admit(normalized);
     var account = accounts.find(normalized);
+    // 응답 시간으로 가입 여부를 추측하기 어렵도록 계정이 없어도 비밀번호를 임시 해시와 대조한다.
     if (!accounts.matches(password, account.map(Accounts.Account::hash).orElse(dummy))
         || account.isEmpty()) throw new Failure(Failure.Code.INVALID_CREDENTIALS);
     sessions.clearFailures(normalized);

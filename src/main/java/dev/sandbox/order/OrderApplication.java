@@ -6,6 +6,7 @@ import dev.sandbox.order.application.port.in.Authentication;
 import dev.sandbox.order.application.port.in.Checkout;
 import dev.sandbox.order.application.port.out.Accounts;
 import dev.sandbox.order.application.port.out.Gateway;
+import dev.sandbox.order.application.port.out.OrderMetrics;
 import dev.sandbox.order.application.port.out.Sessions;
 import dev.sandbox.order.application.port.out.Store;
 import dev.sandbox.order.domain.Identity;
@@ -28,8 +29,8 @@ public class OrderApplication {
   }
 
   @Bean
-  Checkout checkout(Store store, Gateway gateway) {
-    return new OrderService(store, gateway);
+  Checkout checkout(Store store, Gateway gateway, OrderMetrics metrics) {
+    return new OrderService(store, gateway, metrics);
   }
 
   @Bean

@@ -1,0 +1,20 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "type": "java",
+      "name": "Order API (IDE)",
+      "request": "launch",
+      "mainClass": "dev.sandbox.order.OrderApplication",
+      "cwd": "${workspaceFolder}",
+      "classPaths": ["$Runtime"],
+      "javaExec": "${workspaceFolder}/.local/jdk25/bin/java.exe",
+      "env": {
+        "SPRING_PROFILES_ACTIVE": "local",
+        "SPRING_CONFIG_ADDITIONAL_LOCATION": "file:./.local/config/application-local.yml"
+      },
+      "console": "internalConsole",
+      "shortenCommandLine": "argfile"
+    }
+  ]
+}

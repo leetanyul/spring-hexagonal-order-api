@@ -12,6 +12,8 @@ public final class Failure extends RuntimeException {
     IDEMPOTENCY_CONFLICT,
     INVALID_TRANSITION,
     PAYMENT_DECLINED,
+    REFUND_DECLINED,
+    RESERVATION_EXPIRED,
     UNAVAILABLE
   }
 

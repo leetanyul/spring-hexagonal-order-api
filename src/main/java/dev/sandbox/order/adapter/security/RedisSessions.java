@@ -79,6 +79,7 @@ public class RedisSessions implements Sessions {
     var previous = tokens.parse(token, "refresh");
     String next = UUID.randomUUID().toString();
     Tokens pair = tokens.issue(previous.principal(), next);
+    // 이전 갱신 토큰이 다시 쓰이면 새 토큰까지 무효화하도록 세션 전체를 폐기한다.
     Long changed =
         redis.execute(ROTATE, List.of(key(previous.principal())), previous.tokenId(), next);
     if (!Long.valueOf(1).equals(changed)) throw new Failure(Failure.Code.INVALID_CREDENTIALS);

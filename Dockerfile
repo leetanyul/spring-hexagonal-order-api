@@ -1,13 +1,14 @@
-FROM maven:3.9.11-eclipse-temurin-17@sha256:e4a7ace3dc0d645ed97f8d9ad0b0d3f0b14fa8d150138f27f116d7105a639b82 AS build
+FROM eclipse-temurin:25.0.5.1_2-jdk-noble@sha256:4b8048a40721206a8880e8cd3a6a699fb3d94be4afb5c8ff587bbd8b303149a1 AS build
 WORKDIR /build
-COPY pom.xml .
+COPY gradlew settings.gradle.kts build.gradle.kts gradle.properties ./
+COPY gradle gradle
 COPY config config
 COPY src/main src/main
-RUN mvn -B -ntp -DskipTests package
+RUN sh gradlew --no-daemon bootJar
 
-FROM eclipse-temurin:17-jre-alpine@sha256:2b4113ae80e31f103b284dd3bc3e008add670cf8555417b5b289fa1128f2f0a3
+FROM eclipse-temurin:25.0.5.1_2-jre-alpine@sha256:69c2a26e9894016e274c880fa542956d005b3755f84db765145185e87405bd89
 WORKDIR /app
-COPY --from=build /build/target/orders.jar /app/orders.jar
+COPY --from=build /build/build/libs/orders.jar /app/orders.jar
 USER 10001:10001
 EXPOSE 18081
 ENTRYPOINT ["java","-XX:MaxRAMPercentage=70","-jar","/app/orders.jar"]

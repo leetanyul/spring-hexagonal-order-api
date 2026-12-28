@@ -3,6 +3,7 @@ package dev.sandbox.order.application.port.out;
 import dev.sandbox.order.domain.Identity;
 import dev.sandbox.order.domain.Order;
 import dev.sandbox.order.domain.Product;
+import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -27,5 +28,15 @@ public interface Store {
 
   void save(Order order, boolean releaseStock);
 
-  List<Order> pending();
+  Instant now();
+
+  List<UUID> due();
+
+  Optional<Order> lockDue(UUID id);
+
+  List<UUID> overdue();
+
+  List<Order> reviews(int page);
+
+  long backlog();
 }

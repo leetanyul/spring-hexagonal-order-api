@@ -4,7 +4,8 @@ import java.util.UUID;
 
 public record Product(UUID id, String name, long unitPrice, int stock) {
   public Product {
-    if (name == null
+    if (id == null
+        || name == null
         || name.isBlank()
         || name.length() > 100
         || unitPrice < 1

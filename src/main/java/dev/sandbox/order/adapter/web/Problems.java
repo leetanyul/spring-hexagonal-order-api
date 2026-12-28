@@ -1,6 +1,6 @@
 package dev.sandbox.order.adapter.web;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import dev.sandbox.order.adapter.observability.OrderTracing;
 import dev.sandbox.order.domain.Failure;
 import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
@@ -18,6 +18,7 @@ import org.springframework.transaction.TransactionException;
 import org.springframework.web.ErrorResponse;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
+import tools.jackson.databind.ObjectMapper;
 
 @RestControllerAdvice
 public class Problems {
@@ -28,8 +29,14 @@ public class Problems {
     this.mapper = mapper;
   }
 
+  static String title(HttpStatus status) {
+    // Spring 7에서 바뀐 422 표준 문구가 기존 오류 응답과 예제를 바꾸지 않도록 고정한다.
+    return status.value() == 422 ? "Unprocessable Entity" : status.getReasonPhrase();
+  }
+
   static ProblemDetail problem(HttpStatus status, String code) {
-    var result = ProblemDetail.forStatusAndDetail(status, status.getReasonPhrase());
+    var result = ProblemDetail.forStatusAndDetail(status, title(status));
+    result.setTitle(title(status));
     result.setType(
         URI.create("urn:order:problem:" + code.toLowerCase(Locale.ROOT).replace('_', '-')));
     result.setProperty("code", code);
@@ -43,7 +50,7 @@ public class Problems {
       case INVALID_CREDENTIALS -> HttpStatus.UNAUTHORIZED;
       case FORBIDDEN -> HttpStatus.FORBIDDEN;
       case NOT_FOUND -> HttpStatus.NOT_FOUND;
-      case PAYMENT_DECLINED -> HttpStatus.UNPROCESSABLE_ENTITY;
+      case PAYMENT_DECLINED, REFUND_DECLINED -> HttpStatus.UNPROCESSABLE_CONTENT;
       case UNAVAILABLE -> HttpStatus.SERVICE_UNAVAILABLE;
       case LOGIN_LIMIT -> HttpStatus.TOO_MANY_REQUESTS;
       default -> HttpStatus.CONFLICT;
@@ -68,6 +75,7 @@ public class Problems {
 
   @ExceptionHandler({DataAccessException.class, TransactionException.class})
   ProblemDetail unavailable(Exception failure) {
+    OrderTracing.error(failure);
     LOG.warn("storage failure {}", failure.getClass().getSimpleName());
     return problem(HttpStatus.SERVICE_UNAVAILABLE, "UNAVAILABLE");
   }
@@ -81,6 +89,7 @@ public class Problems {
     if (failure instanceof org.springframework.http.converter.HttpMessageNotReadableException
         || failure instanceof org.springframework.beans.TypeMismatchException)
       return problem(HttpStatus.BAD_REQUEST, "INVALID_INPUT");
+    OrderTracing.error(failure);
     LOG.error("unexpected failure {}", failure.getClass().getName());
     return problem(HttpStatus.INTERNAL_SERVER_ERROR, "INTERNAL_ERROR");
   }

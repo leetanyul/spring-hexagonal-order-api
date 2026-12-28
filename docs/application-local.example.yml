@@ -1,0 +1,40 @@
+spring:
+  config:
+    activate.on-profile: local
+    import: "configtree:./.local/keys/"
+  datasource:
+    url: "${LOCAL_DB_URL}"
+    username: "${LOCAL_DB_USER}"
+    password: "${LOCAL_DB_PASSWORD}"
+  flyway:
+    url: "${LOCAL_DB_URL}"
+    user: "${LOCAL_MIGRATION_USER}"
+    password: "${LOCAL_MIGRATION_PASSWORD}"
+  data:
+    redis:
+      host: "${LOCAL_REDIS_HOST}"
+      port: ${LOCAL_REDIS_PORT}
+      password: "${LOCAL_REDIS_PASSWORD}"
+  main.log-startup-info: false
+server:
+  address: 127.0.0.1
+  port: 18081
+orders:
+  jwt-secret: "${signing.key}"
+  demo-enabled: true
+  demo-password: "${demo.password}"
+  mock-failures: true
+  redis-prefix: "${LOCAL_REDIS_PREFIX}"
+  apm:
+    enabled: false
+    environment: local
+    server-url: ""
+    api-key: ""
+    secret-token: ""
+springdoc:
+  api-docs.enabled: true
+  swagger-ui.enabled: true
+logging:
+  level:
+    root: OFF
+    dev.sandbox.order.adapter.web.TraceFilter: INFO

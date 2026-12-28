@@ -5,11 +5,10 @@ import dev.sandbox.order.application.port.in.Checkout;
 import dev.sandbox.order.domain.Failure;
 import dev.sandbox.order.domain.Order;
 import dev.sandbox.order.domain.Product;
+import io.opentelemetry.api.trace.Span;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
-import io.swagger.v3.oas.annotations.media.Content;
 import io.swagger.v3.oas.annotations.media.Schema;
-import io.swagger.v3.oas.annotations.responses.ApiResponse;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
@@ -57,7 +56,21 @@ class OrdersController {
       @Schema(defaultValue = "SUCCESS") Order.Scenario scenario) {}
 
   record Receipt(
-      UUID id, UUID productId, int quantity, long amount, Order.State state, Instant createdAt) {
+      UUID id,
+      UUID productId,
+      int quantity,
+      long amount,
+      Order.State state,
+      Instant createdAt,
+      @Schema(
+              types = {"string", "null"},
+              format = "date-time")
+          Instant expiresAt,
+      int recoveryAttempts,
+      @Schema(
+              types = {"string", "null"},
+              format = "date-time")
+          Instant nextRecoveryAt) {
     static Receipt from(Order order) {
       return new Receipt(
           order.id(),
@@ -65,7 +78,10 @@ class OrdersController {
           order.quantity(),
           order.amount(),
           order.state(),
-          order.createdAt());
+          order.createdAt(),
+          order.expiresAt(),
+          order.recoveryAttempts(),
+          order.nextRecoveryAt());
     }
   }
 
@@ -87,20 +103,8 @@ class OrdersController {
   }
 
   @Operation(
-      summary = "재고 예약 후 자동 결제. 동일 요청 재전송 시 동일 UUID 사용",
-      responses = {
-        @ApiResponse(
-            responseCode = "201",
-            description = "주문 생성",
-            content = @Content(schema = @Schema(implementation = Receipt.class))),
-        @ApiResponse(
-            responseCode = "200",
-            description = "동일 주문 조회",
-            content = @Content(schema = @Schema(implementation = Receipt.class))),
-        @ApiResponse(responseCode = "202", description = "결제 확인 중"),
-        @ApiResponse(responseCode = "409", description = "품절 또는 키 충돌"),
-        @ApiResponse(responseCode = "422", description = "결제 거절 및 재고 복원")
-      })
+      summary = "주문 생성 또는 멱등 재조회",
+      description = "같은 주문은 같은 UUID와 본문을 유지합니다. 자동 결제 기본값은 true입니다.")
   @PostMapping("/orders")
   ResponseEntity<?> place(
       @AuthenticationPrincipal Principal actor,
@@ -150,17 +154,44 @@ class OrdersController {
     return response(checkout.act(actor.identity(), id, Order.Action.REFUND), false);
   }
 
+  @Operation(summary = "관리자 전용 수동 확인 목록")
+  @GetMapping("/recovery-reviews")
+  List<Receipt> reviews(
+      @AuthenticationPrincipal Principal actor,
+      @RequestParam(defaultValue = "0") @Min(0) @Max(10000) int page) {
+    return checkout.reviews(actor.identity(), page).stream().map(Receipt::from).toList();
+  }
+
+  @Operation(summary = "관리자 확인 후 복구 대기열에 다시 등록")
+  @PostMapping("/orders/{id}/recovery-attempts")
+  ResponseEntity<?> requeue(@AuthenticationPrincipal Principal actor, @PathVariable UUID id) {
+    return response(checkout.requeue(actor.identity(), id), false);
+  }
+
   private ResponseEntity<?> response(Order order, boolean created) {
-    if (order.state() == Order.State.DECLINED) {
-      var problem =
-          Problems.problem(HttpStatus.UNPROCESSABLE_ENTITY, Failure.Code.PAYMENT_DECLINED.name());
+    Span.current().setAttribute("order.state", order.state().name());
+    Failure.Code code =
+        switch (order.state()) {
+          case DECLINED -> Failure.Code.PAYMENT_DECLINED;
+          case REFUND_DECLINED -> Failure.Code.REFUND_DECLINED;
+          case EXPIRED -> Failure.Code.RESERVATION_EXPIRED;
+          default -> null;
+        };
+    if (code != null) {
+      var failureStatus =
+          order.state() == Order.State.EXPIRED
+              ? HttpStatus.CONFLICT
+              : HttpStatus.UNPROCESSABLE_CONTENT;
+      var problem = Problems.problem(failureStatus, code.name());
       problem.setProperty("orderId", order.id());
-      return ResponseEntity.unprocessableEntity()
+      return ResponseEntity.status(failureStatus)
           .contentType(MediaType.APPLICATION_PROBLEM_JSON)
           .body(problem);
     }
     HttpStatus status =
-        order.pending() ? HttpStatus.ACCEPTED : created ? HttpStatus.CREATED : HttpStatus.OK;
+        order.pending() || order.reviewRequired()
+            ? HttpStatus.ACCEPTED
+            : created ? HttpStatus.CREATED : HttpStatus.OK;
     return ResponseEntity.status(status).body(Receipt.from(order));
   }
 }

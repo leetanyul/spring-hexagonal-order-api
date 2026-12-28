@@ -3,28 +3,41 @@ package dev.sandbox.order;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import dev.sandbox.order.adapter.persistence.PostgresStore;
 import dev.sandbox.order.application.OrderService;
 import dev.sandbox.order.application.port.in.Checkout;
 import dev.sandbox.order.application.port.out.Accounts;
 import dev.sandbox.order.application.port.out.Gateway;
+import dev.sandbox.order.application.port.out.OrderMetrics;
 import dev.sandbox.order.application.port.out.Store;
+import dev.sandbox.order.domain.Failure;
 import dev.sandbox.order.domain.Identity;
 import dev.sandbox.order.domain.Order;
+import jakarta.persistence.EntityManager;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.nio.file.Path;
 import java.time.Duration;
+import java.time.Instant;
+import java.util.Arrays;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.LongAdder;
 import java.util.stream.IntStream;
+import net.ttddyy.dsproxy.support.ProxyDataSourceBuilder;
+import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
@@ -33,9 +46,16 @@ import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.TransactionAwareDataSourceProxy;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.transaction.support.TransactionTemplate;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 @SpringBootTest(
     webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
@@ -46,6 +66,7 @@ import org.springframework.test.context.DynamicPropertySource;
       "spring.data.redis.host=127.0.0.1",
       "spring.data.redis.port=${TEST_REDIS_PORT:26381}",
       "spring.data.redis.password=",
+      "orders.apm.enabled=false",
       "orders.demo-enabled=false",
       "orders.mock-failures=true",
       "orders.recovery-delay=3600000",
@@ -201,6 +222,440 @@ class ApiIT {
     }
   }
 
+  private Order.Request automatic(String product) {
+    return new Order.Request(
+        UUID.fromString(product), 1, UUID.randomUUID(), true, Order.Scenario.SUCCESS);
+  }
+
+  @Test
+  void firstFailureMustNotStarveNextOrder() throws Exception {
+    String product = product(2);
+    var pending = new OrderService(store, (order, attempt) -> Gateway.Outcome.UNKNOWN);
+    var first = pending.place(actor, automatic(product)).order();
+    var second = pending.place(actor, automatic(product)).order();
+    int[] calls = {0, 0};
+    var worker =
+        new OrderService(
+            store,
+            (order, attempt) -> {
+              if (order.id().equals(first.id())) {
+                calls[0]++;
+                throw new IllegalStateException("offline");
+              }
+              if (order.id().equals(second.id())) calls[1]++;
+              return gateway.execute(order, attempt);
+            });
+    for (int round = 0; round < 3; round++) {
+      jdbc.update(
+          "update orders set next_recovery_at=now()-interval '2 minutes' where id=?", first.id());
+      if (round == 0)
+        jdbc.update(
+            "update orders set next_recovery_at=now()-interval '1 minute' where id=?", second.id());
+      worker.recover();
+    }
+    assertThat(checkout.get(actor, first.id()).recoveryAttempts()).isEqualTo(3);
+    assertThat(calls).containsExactly(3, 1);
+    assertThat(checkout.get(actor, second.id()).state()).isEqualTo(Order.State.PAID);
+  }
+
+  @Test
+  void rejectedRefundIsFinal() throws Exception {
+    String product = product(1);
+    var paid = checkout.place(actor, automatic(product)).order();
+    var refusal = new OrderService(store, (order, attempt) -> Gateway.Outcome.DECLINED);
+    var result = refusal.act(actor, paid.id(), Order.Action.REFUND);
+    assertThat(result.state().name()).isEqualTo("REFUND_DECLINED");
+    assertThat(stock(product)).isZero();
+  }
+
+  @Autowired EntityManager entities;
+  @Autowired TransactionTemplate transactions;
+
+  @Test
+  void stockContention() throws Exception {
+    for (var mode : PostgresStore.Mode.values()) {
+      var queries = new LongAdder();
+      var updates = new LongAdder();
+      // 측정용 프록시도 재고 갱신과 주문 저장에 같은 트랜잭션의 커넥션을 사용해야 한다.
+      var transactionalSource = new TransactionAwareDataSourceProxy(jdbc.getDataSource());
+      var counter =
+          new JdbcTemplate(
+              ProxyDataSourceBuilder.create(transactionalSource)
+                  .beforeQuery(
+                      (execution, statements) ->
+                          statements.forEach(
+                              item -> {
+                                if (item.getQuery().contains("products")) {
+                                  queries.increment();
+                                  if (item.getQuery()
+                                      .startsWith("update products set stock=stock-"))
+                                    updates.increment();
+                                }
+                              }))
+                  .build());
+      var service =
+          new OrderService(
+              new PostgresStore(
+                  transactions, entities, counter, mode, Duration.ofMinutes(30), OrderMetrics.NONE),
+              gateway);
+      for (int run = 0; run < 3; run++) {
+        String product = product(100);
+        queries.reset();
+        updates.reset();
+        long[] elapsed = new long[1000];
+        var start = new CountDownLatch(1);
+        var pool = Executors.newFixedThreadPool(64);
+        try {
+          var jobs =
+              IntStream.range(0, 1000)
+                  .mapToObj(
+                      i ->
+                          pool.submit(
+                              () -> {
+                                var request = automatic(product);
+                                start.await();
+                                long then = System.nanoTime();
+                                try {
+                                  return service.place(actor, request).order().state().name();
+                                } catch (Failure failure) {
+                                  return failure.code().name();
+                                } finally {
+                                  elapsed[i] = System.nanoTime() - then;
+                                }
+                              }))
+                  .toList();
+          long then = System.nanoTime();
+          start.countDown();
+          var totals = new HashMap<String, Integer>();
+          for (var job : jobs) totals.merge(job.get(60, TimeUnit.SECONDS), 1, Integer::sum);
+          double seconds = (System.nanoTime() - then) / 1e9;
+          Arrays.sort(elapsed);
+          System.out.printf(
+              Locale.ROOT,
+              "BENCH %s run=%d sql=%d retries=%d p50=%.2f p95=%.2f p99=%.2f rps=%.1f paid=%d sold=%d%n",
+              mode,
+              run,
+              queries.sum(),
+              updates.sum() - 100,
+              elapsed[499] / 1e6,
+              elapsed[949] / 1e6,
+              elapsed[989] / 1e6,
+              1000 / seconds,
+              totals.get("PAID"),
+              totals.get("OUT_OF_STOCK"));
+          assertThat(totals).isEqualTo(Map.of("PAID", 100, "OUT_OF_STOCK", 900));
+          assertThat(stock(product)).isZero();
+          assertThat(
+                  jdbc.queryForObject(
+                      "select count(distinct p.order_id) from orders o join payments p on p.order_id=o.id where o.product_id=? and p.operation='CHARGE' and p.outcome='SUCCESS'",
+                      Integer.class,
+                      UUID.fromString(product)))
+              .isEqualTo(100);
+        } finally {
+          pool.shutdownNow();
+        }
+      }
+    }
+  }
+
+  private void due(UUID id) {
+    jdbc.update("update orders set next_recovery_at=now()-interval '1 minute' where id=?", id);
+  }
+
+  @Test
+  void expiryWinsAtDeadlineAndReplaysCannotChargeOrReleaseTwice() throws Exception {
+    String product = product(1);
+    String requestKey = key();
+    var reservation = place(201, product, requestKey, false, "SUCCESS");
+    assertThat(place(200, product, requestKey, false, "SUCCESS")).isEqualTo(reservation);
+    String id = reservation.path("id").asText();
+    var created = Instant.parse(reservation.get("createdAt").asText());
+    var expiry = Instant.parse(reservation.get("expiresAt").asText());
+    assertThat(Duration.between(created, expiry)).isEqualTo(Duration.ofMinutes(30));
+    jdbc.update("update orders set expires_at=clock_timestamp() where id=?", UUID.fromString(id));
+    var turn = new AtomicInteger();
+    var results =
+        race(
+            12,
+            () -> {
+              int index = turn.getAndIncrement() % 3;
+              if (index == 0) {
+                checkout.recover();
+                return null;
+              }
+              return call(
+                  409,
+                  "POST",
+                  "/orders/" + id + (index == 1 ? "/payments" : "/cancellations"),
+                  buyer,
+                  null,
+                  null);
+            });
+    results.stream()
+        .filter(Objects::nonNull)
+        .forEach(r -> assertThat(r.get("code").asText()).isEqualTo("RESERVATION_EXPIRED"));
+    checkout.recover();
+    assertThat(place(409, product, requestKey, false, "SUCCESS").get("orderId").asText())
+        .isEqualTo(id);
+    assertThat(call(200, "GET", "/orders/" + id, buyer, null, null).get("state").asText())
+        .isEqualTo("EXPIRED");
+    assertThat(stock(product)).isOne();
+    assertThat(entries(id)).isZero();
+  }
+
+  @Test
+  void schedulerExpiresOnlyUnpaidReservations() throws Exception {
+    String product = product(2);
+    var expire = UUID.fromString(place(201, product, key(), false, "SUCCESS").get("id").asText());
+    var request =
+        new Order.Request(
+            UUID.fromString(product), 1, UUID.randomUUID(), false, Order.Scenario.SUCCESS);
+    var pending = new OrderService(store, (order, attempt) -> Gateway.Outcome.UNKNOWN);
+    var reserved = pending.place(actor, request).order();
+    pending.act(actor, reserved.id(), Order.Action.PAY);
+    jdbc.update("update orders set expires_at=clock_timestamp() where id=?", expire);
+    pending.recover();
+    pending.recover();
+    assertThat(checkout.get(actor, expire).state()).isEqualTo(Order.State.EXPIRED);
+    var paying = checkout.get(actor, reserved.id());
+    assertThat(paying.expiresAt()).isNull();
+    assertThat(paying.state()).isEqualTo(Order.State.PAYING);
+    assertThat(stock(product)).isOne();
+    due(paying.id());
+    checkout.recover();
+    assertThat(checkout.get(actor, paying.id()).state()).isEqualTo(Order.State.PAID);
+  }
+
+  @Test
+  void overduePaymentIsRejectedBeforeSchedulerRuns() throws Exception {
+    String product = product(1);
+    var id = UUID.fromString(place(201, product, key(), false, "SUCCESS").get("id").asText());
+    jdbc.update("update orders set expires_at=clock_timestamp() where id=?", id);
+    call(409, "POST", "/orders/" + id + "/payments", buyer, null, null);
+    assertThat(stock(product)).isOne();
+    assertThat(entries(id.toString())).isZero();
+    assertThatThrownBy(() -> jdbc.update("update orders set next_recovery_at=now() where id=?", id))
+        .isInstanceOf(DataIntegrityViolationException.class);
+  }
+
+  @Test
+  void unknownRefundEntersReviewThenAdminReconcilesLedger() throws Exception {
+    String product = product(1);
+    String id = place(201, product, key(), true, "SUCCESS").get("id").asText();
+    UUID orderId = UUID.fromString(id);
+    var uncertain =
+        new OrderService(
+            store,
+            (order, attempt) -> {
+              assertThat(TransactionSynchronizationManager.isActualTransactionActive()).isFalse();
+              gateway.execute(order, attempt);
+              return Gateway.Outcome.UNKNOWN;
+            });
+    uncertain.act(actor, orderId, Order.Action.REFUND);
+    for (int i = 1; i <= 5; i++) {
+      due(orderId);
+      uncertain.recover();
+      var current = checkout.get(actor, orderId);
+      assertThat(current.recoveryAttempts()).isEqualTo(i);
+      if (i < 5) assertThat(current.nextRecoveryAt()).isAfter(store.now());
+      else assertThat(current.nextRecoveryAt()).isNull();
+    }
+    assertThat(stock(product)).isZero();
+    assertThat(entries(id)).isEqualTo(2);
+    assertThat(
+            call(202, "POST", "/orders/" + id + "/refunds", buyer, null, null)
+                .path("state")
+                .asText())
+        .isEqualTo("REFUND_REVIEW");
+    String path = "/orders/" + id + "/recovery-attempts";
+    call(401, "POST", path, null, null, null);
+    call(403, "POST", path, buyer, null, null);
+    call(403, "GET", "/recovery-reviews", buyer, null, null);
+    call(400, "GET", "/recovery-reviews?page=10001", admin, null, null);
+    assertThat(call(200, "GET", "/recovery-reviews", admin, null, null).toString()).contains(id);
+    var queued = call(202, "POST", path, admin, null, null);
+    assertThat(queued.path("recoveryAttempts").asInt()).isZero();
+    call(409, "POST", path, admin, null, null);
+    checkout.recover();
+    checkout.recover();
+    assertThat(checkout.get(actor, orderId).state()).isEqualTo(Order.State.REFUNDED);
+    assertThat(stock(product)).isOne();
+    assertThat(entries(id)).isEqualTo(2);
+  }
+
+  @Test
+  void newerChargeProgressesPastHundredFailures() throws Exception {
+    String product = product(101);
+    var pending = new OrderService(store, (order, attempt) -> Gateway.Outcome.UNKNOWN);
+    for (int i = 0; i < 100; i++) pending.place(actor, automatic(product));
+    jdbc.update(
+        "update orders set next_recovery_at=now()-interval '1 day' where product_id=?",
+        UUID.fromString(product));
+    var fresh = pending.place(actor, automatic(product)).order();
+    due(fresh.id());
+    var worker =
+        new OrderService(
+            store,
+            (order, attempt) -> {
+              if (!order.id().equals(fresh.id())) throw new IllegalStateException("offline");
+              return gateway.execute(order, attempt);
+            });
+    worker.recover();
+    assertThat(checkout.get(actor, fresh.id()).state()).isEqualTo(Order.State.PAID);
+    worker.recover();
+    assertThat(
+            jdbc.queryForObject(
+                "select count(*) from orders where product_id=? and state='PAYING' and recovery_attempts=1",
+                Integer.class,
+                UUID.fromString(product)))
+        .isEqualTo(100);
+    assertThat(stock(product)).isZero();
+    jdbc.update(
+        "update orders set next_recovery_at=now() where product_id=? and state='PAYING'",
+        UUID.fromString(product));
+    checkout.recover();
+    checkout.recover();
+  }
+
+  @Test
+  void concurrentWorkersClaimOneIntent() throws Exception {
+    String product = product(1);
+    var pending = new OrderService(store, (order, attempt) -> Gateway.Outcome.UNKNOWN);
+    var target = pending.place(actor, automatic(product)).order();
+    due(target.id());
+    var calls = new AtomicInteger();
+    Gateway counting =
+        (order, attempt) -> {
+          if (target.id().equals(order.id())) calls.incrementAndGet();
+          assertThat(TransactionSynchronizationManager.isActualTransactionActive()).isFalse();
+          return gateway.execute(order, attempt);
+        };
+    race(
+        8,
+        () -> {
+          new OrderService(store, counting).recover();
+          return null;
+        });
+    assertThat(calls.get()).isOne();
+    assertThat(entries(target.id().toString())).isOne();
+  }
+
+  @Test
+  void refundDenialContractHoldsForRepeatedCalls() throws Exception {
+    String product = product(1);
+    String key = key();
+    String id = place(201, product, key, true, "SUCCESS").get("id").asText();
+    jdbc.update(
+        "insert into payments(id,order_id,operation,amount,outcome) values(?,?,'REFUND',2000,'DECLINED')",
+        UUID.randomUUID(),
+        UUID.fromString(id));
+    for (int i = 0; i < 2; i++) {
+      var problem = call(422, "POST", "/orders/" + id + "/refunds", buyer, null, null);
+      assertThat(problem.get("code").asText()).isEqualTo("REFUND_DECLINED");
+      assertThat(problem.path("title").asText()).isEqualTo("Unprocessable Entity");
+      assertThat(problem.path("detail").asText()).isEqualTo("Unprocessable Entity");
+    }
+    assertThat(place(422, product, key, true, "SUCCESS").get("code").asText())
+        .isEqualTo("REFUND_DECLINED");
+    checkout.recover();
+    assertThat(call(200, "GET", "/orders/" + id, buyer, null, null).get("state").asText())
+        .isEqualTo("REFUND_DECLINED");
+    assertThat(stock(product)).isZero();
+    assertThat(entries(id)).isEqualTo(2);
+  }
+
+  @Test
+  void schemaUpgradePreservesLiveOrdersAndAssignsGracePeriod() {
+    String schema = "upgrade_" + UUID.randomUUID().toString().replace("-", "");
+    var source = jdbc.getDataSource();
+    var initial = Flyway.configure().dataSource(source).schemas(schema).target("1").load();
+    initial.migrate();
+    UUID user = UUID.randomUUID(), product = UUID.randomUUID();
+    jdbc.update(
+        "insert into " + schema + ".users(id,email,password_hash,role) values(?,?,?,'USER')",
+        user,
+        mail(),
+        key());
+    jdbc.update(
+        "insert into " + schema + ".products(id,name,unit_price,stock) values(?,'fixture',50,3)",
+        product);
+    for (String state : List.of("RESERVED", "PAYING", "REFUNDING", "PAID")) {
+      jdbc.update(
+          "insert into "
+              + schema
+              + ".orders(id,user_id,product_id,quantity,amount,request_key,auto_pay,scenario,state,created_at) values(?,?,?,1,50,?,false,'SUCCESS',?,now()-interval '30 days')",
+          UUID.randomUUID(),
+          user,
+          product,
+          UUID.randomUUID(),
+          state);
+    }
+    var latest = Flyway.configure().dataSource(source).schemas(schema).load();
+    assertThat(latest.migrate().migrationsExecuted).isPositive();
+    latest.validate();
+    assertThat(latest.migrate().migrationsExecuted).isZero();
+    assertThat(
+            jdbc.queryForObject(
+                "select count(*) from "
+                    + schema
+                    + ".orders where expires_at>now()+interval '29 minutes' and state='RESERVED'",
+                Integer.class))
+        .isOne();
+    assertThat(
+            jdbc.queryForObject(
+                "select count(*) from " + schema + ".orders where next_recovery_at<=now()",
+                Integer.class))
+        .isEqualTo(2);
+    assertThat(jdbc.queryForObject("select count(*) from " + schema + ".orders", Integer.class))
+        .isEqualTo(4);
+    assertThat(jdbc.queryForObject("select stock from " + schema + ".products", Integer.class))
+        .isEqualTo(3);
+  }
+
+  @Test
+  void generatedContractMatchesHttp() throws Exception {
+    var spec = call(200, "GET", "/v3/api-docs", null, null, null);
+    var responses = spec.path("paths").path("/api/v1/orders").path("post").path("responses");
+    for (String status : List.of("201", "200", "202")) {
+      assertThat(
+              responses
+                  .path(status)
+                  .path("content")
+                  .path("application/json")
+                  .path("schema")
+                  .path("$ref")
+                  .asText())
+          .endsWith("Receipt");
+    }
+    assertThat(
+            responses
+                .path("409")
+                .path("content")
+                .path("application/problem+json")
+                .path("examples")
+                .has("OUT_OF_STOCK"))
+        .isTrue();
+    assertThat(
+            spec.path("components")
+                .path("schemas")
+                .path("Receipt")
+                .path("properties")
+                .has("expiresAt"))
+        .isTrue();
+    assertThat(
+            spec.path("paths")
+                .path("/api/v1/orders/{id}/recovery-attempts")
+                .path("post")
+                .path("responses")
+                .has("202"))
+        .isTrue();
+    assertThat(spec.path("paths").path("/api/v1/sessions").path("post").path("security").isEmpty())
+        .isTrue();
+    var path = Path.of("build", "openapi.json");
+    ((ObjectNode) spec).remove("servers");
+    json.writerWithDefaultPrettyPrinter().writeValue(path.toFile(), spec);
+  }
+
   @Test
   void publicSurfaceAndDefaultDeny() throws Exception {
     assertThat(call(200, "GET", "/actuator/health", null, null, null).path("status").asText())
@@ -230,7 +685,7 @@ class ApiIT {
         null);
     call(400, "POST", "/users", null, Map.of("email", email, "password", "short"), null);
     call(201, "POST", "/users", null, credentials(email), null);
-    call(409, "POST", "/users", null, credentials(email.toUpperCase(java.util.Locale.ROOT)), null);
+    call(409, "POST", "/users", null, credentials(email.toUpperCase(Locale.ROOT)), null);
     assertThat(accounts.find(email).orElseThrow().hash()).startsWith("$argon2id$");
     for (int i = 0; i < 5; i++)
       call(401, "POST", "/sessions", null, Map.of("email", email, "password", key()), null);
@@ -365,7 +820,7 @@ class ApiIT {
     String product = product(1);
     String id = place(201, product, key(), false, "SUCCESS").get("id").asText();
     String path = "/orders/" + id;
-    var sequence = new java.util.concurrent.atomic.AtomicInteger();
+    var sequence = new AtomicInteger();
     race(
         14,
         () ->
@@ -399,7 +854,8 @@ class ApiIT {
     var pending = uncertain.place(actor, request).order();
     assertThat(pending.pending()).isTrue();
     assertThat(entries(pending.id().toString())).isOne();
-    jdbc.update("update orders set updated_at=now()-interval '1 minute' where id=?", pending.id());
+    jdbc.update(
+        "update orders set next_recovery_at=now()-interval '1 minute' where id=?", pending.id());
     checkout.recover();
     assertThat(checkout.get(actor, pending.id()).state()).isEqualTo(Order.State.PAID);
     assertThat(entries(pending.id().toString())).isOne();
@@ -483,7 +939,8 @@ class ApiIT {
     assertThat(refund.state()).isEqualTo(Order.State.REFUNDING);
     assertThat(stock(product)).isZero();
     assertThat(entries(original.id().toString())).isEqualTo(2);
-    jdbc.update("update orders set updated_at=now()-interval '1 minute' where id=?", original.id());
+    jdbc.update(
+        "update orders set next_recovery_at=now()-interval '1 minute' where id=?", original.id());
     checkout.recover();
     checkout.recover();
     assertThat(checkout.get(actor, original.id()).state()).isEqualTo(Order.State.REFUNDED);
