@@ -98,6 +98,14 @@ class WebSecurity {
     }
 
     @Override
+    protected boolean shouldNotFilter(HttpServletRequest request) {
+      String path = request.getServletPath();
+      return "POST".equals(request.getMethod())
+          && List.of("/api/v1/users", "/api/v1/sessions", "/api/v1/sessions/refresh")
+              .contains(path);
+    }
+
+    @Override
     protected void doFilterInternal(
         HttpServletRequest request, HttpServletResponse response, FilterChain chain)
         throws IOException, ServletException {
