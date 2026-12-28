@@ -20,7 +20,7 @@ STOCK_MODE=PESSIMISTIC docker compose up -d --wait api
 
 ## 실측
 
-Windows 11 x64, 논리 CPU 12개, Temurin 17.0.15, Spring Boot 3.5.16, PostgreSQL 16.14, Redis 7.4.2, k6 1.4.2를 사용했다. 서버와 부하 생성기를 같은 PC에서 실행했다. 전용 로컬 DB와 Redis에서 JVM 두 개를 켜고 두 모드를 번갈아 측정했다. JVM당 최대 힙은 768 MiB다. 부하 대상은 f14726f의 실행 JAR였다. 이후 로그인 처리와 복구 조회를 보완하고 최종 코드의 두 잠금 전략에서 각각 회귀 테스트를 실행했다. HTTP는 루프백을 사용했다. 아래 6회 모두 **승인 100, 품절 900, 예외 0, 잔여 재고 0, 실제 승인 원장 100**을 확인했다.
+Windows 11 x64, 논리 CPU 12개, Temurin 17.0.15, Spring Boot 3.5.16, PostgreSQL 16.14, Redis 7.4.2, k6 1.4.2를 사용했다. 서버와 부하 생성기를 같은 PC에서 실행했다. 전용 로컬 DB와 Redis에서 JVM 두 개를 켜고 두 모드를 번갈아 측정했다. JVM당 최대 힙은 768 MiB다. 부하 대상은 [측정 당시 빌드 ade218d](https://github.com/leetanyul/spring-hexagonal-order-api/commit/ade218d3685e255af76c895cc736305058d83a4a)의 실행 JAR였다. 이후 로그인 처리와 복구 조회를 보완하고 최종 코드의 두 잠금 전략에서 각각 회귀 테스트를 실행했다. HTTP는 루프백을 사용했다. 아래 6회 모두 **승인 100, 품절 900, 예외 0, 잔여 재고 0, 실제 승인 원장 100**을 확인했다.
 
 | 잠금 | 회차 | 주문 구간 ms | 처리량 req/s | 평균 ms | p95 ms | p99 ms |
 |---|---:|---:|---:|---:|---:|---:|

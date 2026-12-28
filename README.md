@@ -1,21 +1,31 @@
-# 재고 100개에 주문 1,000건이 들어오면
+# 주문·결제 API | Spring Boot와 헥사고날 아키텍처
 
-**Spring Hexagonal Order API**는 주문이 몰리거나 결제 응답이 사라졌을 때 재고와 결제 원장이 일치하는지 직접 검증할 수 있는 주문 서비스다. 한 주문은 상품 한 종류로 구성되고 결제는 모의 게이트웨이에서 처리한다.
+[![CI](https://github.com/leetanyul/spring-hexagonal-order-api/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/leetanyul/spring-hexagonal-order-api/actions/workflows/ci.yml)
 
-| 확인 항목 | 실제 결과 |
-|---|---|
-| k6 동시 주문 | 두 잠금 전략을 각각 3회 실행했다. 매회 1,000건 중 100건 승인, 900건 품절, 잔여 0개, 승인 원장 100건. 최종 JAR에서도 같은 정합성 확인 |
-| 잠금 비교 | p95의 회차 중앙값은 비관적 잠금 469.99 ms, 낙관적 갱신 509.84 ms |
-| Java 검증 | JUnit·ArchUnit 19건과 HTTP 통합 20건 통과. JaCoCo 라인 94.32%, 분기 80.11% |
-| 실행 환경 | Windows에서 실행 JAR, PostgreSQL, Redis, k6를 직접 구동했다. Docker 엔진이 없어 Compose 구성 문법만 검증했다. |
+재고가 100개 남은 상품에 주문 1,000건이 몰리면 어떻게 될까? **승인 100건, 품절 900건, 잔여 재고 0개**를 확인하고, 실제로 모의 결제 원장에도 승인 100건만 남았는지 SQL로 대조했다.
 
-[측정 과정과 실패 기록](docs/performance.md) · [설계](docs/architecture.md) · [인증](docs/security.md) · [API 규칙](docs/conventions.md) · [검증 방법](docs/testing.md)
+Java 17 · Spring Boot 3.5 · Spring Security · JPA / JDBC · PostgreSQL 16 · Flyway · Redis 7.4
 
-## 시작
+[주문 처리 코드](src/main/java/dev/sandbox/order/application/OrderService.java) · [경합 테스트](perf/stock.js) · [원장 대조 SQL](perf/audit.sql) · [측정 기록](docs/performance.md)
 
-Docker와 Compose v2 환경에서 저장소 루트에서 실행한다. `.env`를 만들지 않아도 비밀번호와 서명 키가 로컬 볼륨에 생성된다. 최초 빌드에는 Maven 의존성 다운로드가 필요하다.
+## 결제 결과를 확신할 수 없을 때
+
+한 주문은 상품 한 종류를 담는다. 승인과 전액 환불은 별도 트랜잭션을 사용하는 모의 결제 게이트웨이가 처리한다.
+
+| 상황 | 처리 방식 | 확인할 결과 |
+|---|---|---|
+| 같은 주문을 두 번 전송 | 구매자와 `Idempotency-Key` 조합으로 기존 요청을 찾는다. | 같은 본문이면 기존 주문을 반환하고, 수량 등을 바꾸면 409를 반환한다. |
+| 마지막 상품을 동시에 주문 | 재고 차감과 주문 저장을 한 트랜잭션에 묶고 결제 호출 전에 잠금을 해제한다. | 재고가 음수가 되지 않는다. |
+| 승인 뒤 응답 유실 | 주문 ID로 모의 원장을 다시 확인한다. 결과가 미확정이면 202를 반환하고 복구 작업이 이어받는다. | 승인된 상품이 재판매되지 않는다. |
+| 명시적 결제 거절 | 주문을 `DECLINED`로 변경하고 수량을 돌려놓는다. | 422와 주문 ID를 반환한다. |
+
+## 로컬 실행
+
+Docker Engine과 Compose v2가 필요하다. `.env`를 만들지 않아도 비밀번호와 서명 키가 로컬 볼륨에 생성된다. 최초 빌드에는 Maven 의존성 다운로드가 필요하다.
 
 ```sh
+git clone https://github.com/leetanyul/spring-hexagonal-order-api.git
+cd spring-hexagonal-order-api
 docker compose up -d --build --wait
 docker compose ps
 curl -fsS http://127.0.0.1:18081/actuator/health
@@ -31,7 +41,8 @@ API만 루프백 `18081`에 노출한다. `.env.example`을 `.env`로 복사해 
 4. `POST /api/v1/orders`에 새 UUID 형식의 `Idempotency-Key` 헤더와 상품 ID, 수량 1을 넣는다. `scenario`는 `SUCCESS`, `autoPay`는 true로 둔다. 201과 PAID가 반환된다. 같은 키로 재전송하면 200과 같은 주문 ID가 반환된다.
 5. `POST /api/v1/orders/{id}/refunds`로 환불하고 상품을 다시 조회한다. 수량이 원래대로 복구된다. 미결제 취소를 시험하려면 새 키로 `autoPay=false` 주문을 만들고 `/cancellations`를 호출한다.
 
-### PowerShell에서 한 번에 실행
+<details>
+<summary>PowerShell로 로그인부터 환불까지 실행하기</summary>
 
 ```powershell
 $base = 'http://127.0.0.1:18081/api/v1'
@@ -50,9 +61,11 @@ Invoke-RestMethod "$base/sessions/current" -Method Delete -Headers $auth
 
 갱신은 `POST /api/v1/sessions/refresh`에 `{"refreshToken":"발급된 값"}`을 보내고 새 쌍으로 교체한다. 이미 쓴 갱신 토큰을 보내면 해당 세션의 접근·갱신 토큰이 함께 무효화된다.
 
-## 구조
+</details>
 
-Java 17, Spring Boot 3.5.16, Spring Security, Hibernate JPA, PostgreSQL 16, Flyway, Redis 7.4를 사용한다. 포트와 도메인의 의존 방향을 ArchUnit으로 검증한다.
+## 설계와 검증
+
+[주문 도메인](src/main/java/dev/sandbox/order/domain/Order.java)은 상태 전이를 결정한다. [출력 포트](src/main/java/dev/sandbox/order/application/port/out)는 주문 저장, 인증 세션, 결제를 분리한다. [ArchUnit 테스트](src/test/java/dev/sandbox/order/ArchitectureTest.java)가 의존 방향을 검사한다.
 
 ```mermaid
 flowchart LR
@@ -132,15 +145,19 @@ erDiagram
 
 구매자별 요청 키와 주문별 결제 작업에 각각 복합 유일 제약을 둔다. 금액은 원 단위 정수다. 전체 필드와 제약은 [Flyway 마이그레이션](src/main/resources/db/migration/V1__orders.sql)을 따른다.
 
-## 설계 선택과 한계
+### 두 잠금 전략의 실측 결과
 
-- [재고와 결제 분리](docs/adr/0001-consistency.md)에서 잠금 방식을 비교한다. 기본값은 비관적 잠금이다. 확정 거절은 즉시 재고를 복구하고, 응답 유실은 원장 결과를 재확인한다.
-- [세션 정책](docs/adr/0002-sessions.md)은 즉시 폐기와 Redis 의존성 사이의 선택을 설명한다. Redis 장애가 발생하면 인증을 차단한다.
-- 수동 예약 자동 만료와 부분 환불은 제공하지 않는다. 실제 PG와 외부 정산이 필요한 서비스에는 추가 대사 절차가 필요하다. [상태 전이와 복구 한계](docs/architecture.md)를 참고한다.
+Windows에서 실행 JAR, 전용 PostgreSQL·Redis, k6를 같은 PC에서 구동했다. 매회 다른 주문 키 1,000개와 새 상품을 사용했다.
 
-## 더 확인하기
+| 전략 | 3회 모두 확인한 결과 | 주문 지연 p95의 회차 중앙값 |
+|---|---|---:|
+| 비관적 잠금 | 승인 100 · 품절 900 · 잔여 0 | 469.99 ms |
+| 낙관적 갱신 | 승인 100 · 품절 900 · 잔여 0 | 509.84 ms |
 
-- [테스트와 CI](docs/testing.md)에서 두 잠금 전략으로 검증하고 JaCoCo 리포트를 확인할 수 있다.
-- [성능 재현](docs/performance.md)에서 k6와 SQL로 주문·원장 일치를 검증할 수 있다.
-- [환경 설정과 문제 해결](docs/troubleshooting.md)에서 독립 JAR 실행과 전용 인프라 연결 방법을 확인할 수 있다.
-- [기여 방법](CONTRIBUTING.md)과 [작업 규칙](AGENTS.md)에 변경 전 확인 사항을 정리했다.
+재시도 횟수를 관리할 필요가 없는 비관적 잠금을 기본으로 선택했다. 회차별 편차가 커서 이 수치만으로 두 방식의 성능 차이를 일반화하기 어렵다. [원본 측정 기록](docs/performance.md)에 초기 연결 실패와 최종 빌드의 예열 전 결과도 남겼다.
+
+- [테스트 절차](docs/testing.md)에서 JUnit·ArchUnit 19건과 HTTP 통합 20건을 두 모드에서 각각 통과했다. JaCoCo 기준 라인 94.32%, 분기 80.11%다.
+- [결제 설계](docs/adr/0001-consistency.md)와 [세션 정책](docs/adr/0002-sessions.md)에서 선택 이유를 설명한다. Redis 장애 시 인증 요청은 차단된다.
+- 수동 예약 자동 만료, 부분 환불, 외부 PG 정산은 범위에 포함하지 않았다.
+
+[상태 전이](docs/architecture.md) · [API 명세](docs/conventions.md) · [인증](docs/security.md) · [문제 해결](docs/troubleshooting.md) · [기여 방법](CONTRIBUTING.md)
